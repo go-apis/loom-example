@@ -1,60 +1,59 @@
 # loom-example
 
-A two-service, event-sourced mini system demonstrating
-[Loom](https://github.com/go-apis/loom) — schema extraction, the `.loom`
-SDL, the generated system map, and cross-service drift detection — on top of
-[go-apis/eventsourcing](https://github.com/go-apis/eventsourcing).
+Two services built schema-first on [Loom](https://github.com/go-apis/loom):
+**orders** and **billing**, wired into one business loop —
 
-## The domain
+1. `PlaceOrder` → **OrderPlaced** (published)
+2. billing's `raiseOnOrder` process reacts off the bus → `RaiseInvoice`
+   (the invoice reuses the order's aggregate id)
+3. `MarkInvoicePaid` → **InvoicePaid** (published)
+4. orders' `shipOnPayment` process reacts → `ShipOrder`
 
-Two services, one business loop:
+with a projection maintaining an `OrderSummary` read model along the way.
 
-1. **orders** — `PlaceOrder` creates an `Order` and publishes **OrderPlaced**
-2. **billing** — consumes `OrderPlaced`, raises an `Invoice` (same aggregate
-   id as the order); `MarkInvoicePaid` publishes **InvoicePaid**
-3. **orders** — consumes `InvoicePaid` and ships the order
+Everything starts from the schemas — [`orders/schema/orders.loom`](orders/schema/orders.loom)
+and [`billing/schema/billing.loom`](billing/schema/billing.loom). The
+`loomgen/` packages and the handler stubs were emitted by `loom generate`;
+the business logic in `order.go`, `invoice.go`, `shiponpayment.go`,
+`raiseonorder.go` is the only hand-written code.
 
-Along the way it exercises most of the library's shapes: a sourced aggregate
-with snapshot config (`Order`), one without (`Invoice`), an internal
-projector maintaining a read model (`OrderSummary`), external sagas on both
-sides of the bus, private vs published (`@publish`) events, and foreign-event
-redeclarations that consume a *subset* of the owner's payload.
-
-Nothing here needs to run — extraction is static analysis. The services
-compile, which is all Loom requires.
-
-## The generated artifacts (committed for browsing)
-
-- [`schemas/orders.loom`](schemas/orders.loom),
-  [`schemas/billing.loom`](schemas/billing.loom) — extracted schemas in the
-  Loom SDL
-- [`docs/`](docs/README.md) — the system map: per-service pages, the
-  [cross-service topology](docs/topology.md) (GitHub renders the mermaid),
-  the [event catalog](docs/catalog.md), and the
-  [drift report](docs/drift.md)
-
-## Regenerate
+## Run it
 
 ```sh
-go run github.com/go-apis/loom/cmd/loom@latest extract --dir orders  --service orders  --out schemas/orders.loom
-go run github.com/go-apis/loom/cmd/loom@latest extract --dir billing --service billing --out schemas/billing.loom
-go run github.com/go-apis/loom/cmd/loom@latest docs --schemas schemas --out docs
+docker compose up -d      # postgres on :5432
+go run ./cmd/demo
 ```
 
-## Try the drift detector
-
-Billing redeclares `OrderPlaced` with only the fields it needs. Break the
-contract on purpose — in `billing/data/events/orders.go`, change
-
-```go
-TotalCents int64 `json:"total_cents"`
+```
+→ PlaceOrder 6b9c…
+… waiting: billing raised the invoice (via the bus)
+  invoice: &{Status:raised AmountCents:4000 Currency:USD …}
+→ MarkInvoicePaid
+… waiting: orders shipped it (via the bus)
+  order: &{Status:shipped …}
+  summary: &{Status:shipped TotalCents:4000 …}
+done ✔
 ```
 
-to `string`, re-run the two `extract`/`docs` commands above, and
-`docs/drift.md` reports:
+## The loop, when you change the schema
 
-> ⚠️ billing: OrderPlaced.total_cents is string locally but integer at the
-> owner
+Add a subscription or a command to a `.loom` file, then:
 
-That check has no runtime equivalent today — a drifted redeclaration
-silently decodes as a zero value.
+```sh
+go run github.com/go-apis/loom/cmd/loom@latest generate --dir orders
+go build ./...            # compile errors are the to-do list
+```
+
+Generated code regenerates; your stub files are never touched.
+
+## Things worth noticing
+
+- **Contracts are enforced at runtime**: a handler emitting an event its
+  command doesn't declare, or a process dispatching an undeclared command,
+  is an error — the schema cannot lie about the topology.
+- **Correlation ids survive the bus**: every event in the loop, in both
+  services, carries the correlation id minted at `PlaceOrder`.
+- **Duplicate deliveries converge**: processes dedup by envelope identity,
+  and the invoice-per-order-id pattern makes redeliveries idempotent.
+- **Failures park loudly**: a reaction that keeps failing lands in
+  `loom_dead_letters`, never in silence.

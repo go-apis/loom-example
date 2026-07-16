@@ -1,0 +1,3 @@
+schema: schema/orders.loom
+module: github.com/go-apis/loom-example/orders
+package: orders
