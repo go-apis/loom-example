@@ -9,8 +9,8 @@ import (
 // NewRegistry wires implementations into the generated registry. Yours
 // to edit.
 func NewRegistry() *loom.Registry {
-	return loomgen.NewRegistry(loomgen.Impl{
-		Order:         &Order{},
-		ShipOnPayment: &ShipOnPayment{},
-	})
+	impl := loomgen.Impl{}
+	impl.Order(&Order{})
+	impl.ShipOnPayment(&ShipOnPayment{})
+	return loomgen.NewRegistry(impl)
 }

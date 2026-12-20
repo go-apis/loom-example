@@ -40,9 +40,15 @@ done ✔
 Add a subscription or a command to a `.loom` file, then:
 
 ```sh
-go run github.com/go-apis/loom/cmd/loom@latest generate --dir orders
+version=$(go list -m -f '{{.Version}}' github.com/go-apis/loom)
+go run github.com/go-apis/loom/cmd/loom@"$version" generate --dir orders
 go build ./...            # compile errors are the to-do list
 ```
+
+Use `./smoke.sh` against a disposable PostgreSQL database (`PG_URL`, or the
+Compose default) to check **both** generated services against the CLI pinned
+by `go.mod`, compile, and verify shipping and the 4000-cent total. This writes
+demo events.
 
 Generated code regenerates; your stub files are never touched.
 

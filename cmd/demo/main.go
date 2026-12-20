@@ -25,24 +25,25 @@ import (
 )
 
 func main() {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 
 	url := os.Getenv("PG_URL")
 	if url == "" {
 		url = "postgres://postgres:mysecret@localhost:5432/postgres"
 	}
-	pool, err := pgxpool.New(ctx, url)
+	pool, err := pgxpool.New(context.Background(), url)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer pool.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel() // Stop both services before closing their shared pool.
 
 	bus := loom.NewMemoryBus()
 	ordersCli := must(loom.New(loom.Config{DB: pool, Bus: bus, Registry: orders.NewRegistry()}))
 	billingCli := must(loom.New(loom.Config{DB: pool, Bus: bus, Registry: billing.NewRegistry()}))
 
 	check(ordersCli.Migrate(ctx))
+	check(billingCli.Migrate(ctx))
 	check(ordersCli.Start(ctx, 200*time.Millisecond))
 	check(billingCli.Start(ctx, 200*time.Millisecond))
 
@@ -91,6 +92,9 @@ func main() {
 		s := entity.(*ordersgen.OrderSummary)
 		return s, s.Status == "shipped"
 	})
+	if summary.(*ordersgen.OrderSummary).TotalCents != 4000 {
+		log.Fatalf("unexpected total: %+v", summary)
+	}
 	fmt.Printf("  summary: %+v\n", summary)
 	fmt.Println("done ✔")
 }
